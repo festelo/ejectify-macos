@@ -23,6 +23,7 @@ class ExternalVolume {
     let disk: DADisk
     let id: String
     let name: String
+    let url: NSURL
     
     private static var userDefaultsKeyPrefixVolume = "volume."
     var enabled: Bool {
@@ -35,17 +36,70 @@ class ExternalVolume {
         }
     }
     
-    init(disk: DADisk, id: String, name: String) {
+    init(disk: DADisk, id: String, name: String, url: NSURL) {
         self.disk = disk
         self.id = id
         self.name = name
+        self.url = url
     }
     
     func unmount(force: Bool = false) {
         let option = force ? kDADiskUnmountOptionForce : kDADiskUnmountOptionDefault
+        if (force) {
+            killExecutions()
+        }
         DADiskUnmount(disk, DADiskUnmountOptions(option), { disk, dissenter, context in
             dissenter?.log()
         }, nil)
+    }
+    
+    func killExecutions() {
+        func executablePath(for pid: pid_t) -> String? {
+            var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+            let result = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+
+            guard result > 0 else { return nil }
+            return String(cString: buffer)
+        }
+        
+        func allPids() -> [pid_t] {
+            let count = proc_listallpids(nil, 0)
+            guard count > 0 else { return [] }
+
+            var pids = Array<pid_t>(repeating: 0, count: Int(count))
+            let bytes = proc_listallpids(&pids, Int32(MemoryLayout<pid_t>.stride) * Int32(count))
+
+            let actualCount = bytes / Int32(MemoryLayout<pid_t>.stride)
+            return Array(pids.prefix(Int(actualCount)))
+        }
+        
+        func isProcessAlive(pid: pid_t) -> Bool {
+            return kill(pid, 0) == 0
+        }
+        
+        guard let drivePath = url.path else { return }
+        let normalizedMount = (drivePath as NSString).standardizingPath + "/"
+        
+        for pid in allPids() {
+            guard let path = executablePath(for: pid) else {
+                continue
+            }
+
+            let normalizedPath = (path as NSString).standardizingPath
+
+            guard normalizedPath.hasPrefix(normalizedMount) else {
+                continue
+            }
+            
+            kill(pid, SIGKILL)
+            
+            var attempts = 100
+            while attempts > 0 && isProcessAlive(pid: pid) {
+                usleep(10_000) // 0.1s
+                attempts -= 1
+            }
+        }
+        
     }
     
     func mount() {
@@ -94,7 +148,8 @@ class ExternalVolume {
         }
         
         guard let name = diskInfo[kDADiskDescriptionVolumeNameKey] as? String,
-              let uuid = diskInfo[kDADiskDescriptionVolumeUUIDKey]
+              let uuid = diskInfo[kDADiskDescriptionVolumeUUIDKey],
+              let url = diskInfo[kDADiskDescriptionVolumePathKey] as? NSURL
         else {
             return nil
         }
@@ -108,6 +163,6 @@ class ExternalVolume {
             return nil
         }
         
-        return ExternalVolume(disk: disk, id: id as String, name: name)
+        return ExternalVolume(disk: disk, id: id as String, name: name, url: url)
     }
 }
