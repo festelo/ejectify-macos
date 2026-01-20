@@ -95,11 +95,12 @@ class ExternalVolume {
             
             var attempts = 100
             while attempts > 0 && isProcessAlive(pid: pid) {
-                usleep(10_000) // 0.1s
+                usleep(10_000) // 0.01s
                 attempts -= 1
             }
         }
         
+        usleep(100_000) // 0.1s
     }
     
     func mount() {
